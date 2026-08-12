@@ -17,4 +17,8 @@ export function getFirebaseAdminApp(): admin.app.App {
   return app;
 }
 
-export default { getFirebaseAdminApp };
+export function getFirestore(): admin.firestore.Firestore {
+  return getFirebaseAdminApp().firestore();
+}
+
+export default { getFirebaseAdminApp, getFirestore };
