@@ -96,6 +96,42 @@ describe('openaiService.generateMessages', () => {
     expect(systemPrompt.toLowerCase()).toContain('ignore');
   });
 
+  it('passes max_tokens to the OpenAI client, defaulting to 400', async () => {
+    const client = makeClientReturning(JSON.stringify({ messages: ['a', 'b', 'c'] }));
+    const service = createOpenAiService(client, { model: 'gpt-5-mini' });
+
+    await service.generateMessages({ occasion: 'birthday', relationship: 'mother' });
+
+    expect(client.chat.completions.create).toHaveBeenCalledWith(
+      expect.objectContaining({ max_tokens: 400 }),
+    );
+  });
+
+  it('passes a configured max_tokens override to the OpenAI client', async () => {
+    const client = makeClientReturning(JSON.stringify({ messages: ['a', 'b', 'c'] }));
+    const service = createOpenAiService(client, { model: 'gpt-5-mini', maxOutputTokens: 250 });
+
+    await service.generateMessages({ occasion: 'birthday', relationship: 'mother' });
+
+    expect(client.chat.completions.create).toHaveBeenCalledWith(
+      expect.objectContaining({ max_tokens: 250 }),
+    );
+  });
+
+  it('instructs the model to vary the tone across the 3 messages', async () => {
+    const client = makeClientReturning(JSON.stringify({ messages: ['a', 'b', 'c'] }));
+    const service = createOpenAiService(client, { model: 'gpt-5-mini' });
+
+    await service.generateMessages({ occasion: 'birthday', relationship: 'mother' });
+
+    const create = client.chat.completions.create as jest.Mock;
+    const callArgs = create.mock.calls[0][0];
+    const systemPrompt = callArgs.messages.find((m: { role: string }) => m.role === 'system').content;
+
+    expect(systemPrompt.toLowerCase()).toContain('tone');
+    expect(systemPrompt.toLowerCase()).toContain('formal');
+  });
+
   it('throws an AppError with 502 OPENAI_UPSTREAM_ERROR when the client call fails on every retry attempt', async () => {
     const create = jest.fn().mockRejectedValue(new Error('network down'));
     const client: OpenAiChatClient = { chat: { completions: { create } } };
