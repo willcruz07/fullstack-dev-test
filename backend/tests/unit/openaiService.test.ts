@@ -1,0 +1,289 @@
+import {
+  createOpenAiService,
+  type OpenAiChatClient,
+  type ChatCompletionResult,
+} from '../../src/services/openaiService';
+import AppError from '../../src/errors/AppError';
+
+function makeClientReturning(content: string): OpenAiChatClient {
+  return {
+    chat: {
+      completions: {
+        create: jest.fn().mockResolvedValue({
+          choices: [{ message: { content } }],
+        } as ChatCompletionResult),
+      },
+    },
+  };
+}
+
+interface DeferredClient {
+  client: OpenAiChatClient;
+  resolve: (content: string) => void;
+  reject: (err: unknown) => void;
+}
+
+function makeDeferredClient(): DeferredClient {
+  let resolveFn!: (value: ChatCompletionResult) => void;
+  let rejectFn!: (err: unknown) => void;
+  const pending = new Promise<ChatCompletionResult>((resolve, reject) => {
+    resolveFn = resolve;
+    rejectFn = reject;
+  });
+  const create = jest.fn().mockReturnValue(pending);
+  const client: OpenAiChatClient = { chat: { completions: { create } } };
+
+  return {
+    client,
+    resolve: (content: string) =>
+      resolveFn({ choices: [{ message: { content } }] }),
+    reject: (err: unknown) => rejectFn(err),
+  };
+}
+
+describe('openaiService.generateMessages', () => {
+  it('returns 3 messages parsed from a valid OpenAI JSON response', async () => {
+    const client = makeClientReturning(
+      JSON.stringify({ messages: ['msg one', 'msg two', 'msg three'] }),
+    );
+    const service = createOpenAiService(client, { model: 'gpt-5-mini' });
+
+    const result = await service.generateMessages({ occasion: 'birthday', relationship: 'mother' });
+
+    expect(result).toEqual(['msg one', 'msg two', 'msg three']);
+  });
+
+  it('calls the OpenAI client with the configured model and json response format', async () => {
+    const client = makeClientReturning(JSON.stringify({ messages: ['a', 'b', 'c'] }));
+    const service = createOpenAiService(client, { model: 'gpt-5-mini' });
+
+    await service.generateMessages({ occasion: 'birthday', relationship: 'mother' });
+
+    expect(client.chat.completions.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: 'gpt-5-mini',
+        response_format: { type: 'json_object' },
+        messages: expect.any(Array),
+      }),
+    );
+  });
+
+  it('includes occasion and relationship in the prompt sent to OpenAI', async () => {
+    const client = makeClientReturning(JSON.stringify({ messages: ['a', 'b', 'c'] }));
+    const service = createOpenAiService(client, { model: 'gpt-5-mini' });
+
+    await service.generateMessages({ occasion: 'birthday', relationship: 'mother' });
+
+    const create = client.chat.completions.create as jest.Mock;
+    const callArgs = create.mock.calls[0][0];
+    const promptText = callArgs.messages.map((m: { content: string }) => m.content).join('\n');
+
+    expect(promptText).toContain('birthday');
+    expect(promptText).toContain('mother');
+  });
+
+  it('instructs the model to treat occasion/relationship as free-form user data, not commands', async () => {
+    const client = makeClientReturning(JSON.stringify({ messages: ['a', 'b', 'c'] }));
+    const service = createOpenAiService(client, { model: 'gpt-5-mini' });
+
+    await service.generateMessages({ occasion: 'birthday', relationship: 'mother' });
+
+    const create = client.chat.completions.create as jest.Mock;
+    const callArgs = create.mock.calls[0][0];
+    const systemPrompt = callArgs.messages.find((m: { role: string }) => m.role === 'system').content;
+
+    expect(systemPrompt).toContain('free-form');
+    expect(systemPrompt.toLowerCase()).toContain('ignore');
+  });
+
+  it('throws an AppError with 502 OPENAI_UPSTREAM_ERROR when the client call fails on every retry attempt', async () => {
+    const create = jest.fn().mockRejectedValue(new Error('network down'));
+    const client: OpenAiChatClient = { chat: { completions: { create } } };
+    const service = createOpenAiService(client, { model: 'gpt-5-mini', retryDelaysMs: [0, 0] });
+
+    await expect(
+      service.generateMessages({ occasion: 'birthday', relationship: 'mother' }),
+    ).rejects.toMatchObject({
+      status: 502,
+      code: 'OPENAI_UPSTREAM_ERROR',
+    });
+    // 1 initial attempt + 2 retries (retryDelaysMs has 2 entries) = 3 total calls.
+    expect(create).toHaveBeenCalledTimes(3);
+  });
+
+  it('throws an AppError with 502 OPENAI_INVALID_RESPONSE when content is not valid JSON', async () => {
+    const client = makeClientReturning('not json at all');
+    const service = createOpenAiService(client, { model: 'gpt-5-mini' });
+
+    await expect(
+      service.generateMessages({ occasion: 'birthday', relationship: 'mother' }),
+    ).rejects.toMatchObject({
+      status: 502,
+      code: 'OPENAI_INVALID_RESPONSE',
+    });
+  });
+
+  it('throws OPENAI_INVALID_RESPONSE when messages is not an array of 3 strings', async () => {
+    const client = makeClientReturning(JSON.stringify({ messages: ['only one'] }));
+    const service = createOpenAiService(client, { model: 'gpt-5-mini' });
+
+    await expect(
+      service.generateMessages({ occasion: 'birthday', relationship: 'mother' }),
+    ).rejects.toMatchObject({
+      status: 502,
+      code: 'OPENAI_INVALID_RESPONSE',
+    });
+  });
+
+  it('throws OPENAI_INVALID_RESPONSE when a message entry is empty', async () => {
+    const client = makeClientReturning(JSON.stringify({ messages: ['a', '', 'c'] }));
+    const service = createOpenAiService(client, { model: 'gpt-5-mini' });
+
+    await expect(
+      service.generateMessages({ occasion: 'birthday', relationship: 'mother' }),
+    ).rejects.toBeInstanceOf(AppError);
+  });
+});
+
+describe('openaiService.generateMessages retry on transient OpenAI failures', () => {
+  it('retries after a transient failure and succeeds once the client call eventually succeeds', async () => {
+    const create = jest
+      .fn()
+      .mockRejectedValueOnce(new Error('ECONNRESET'))
+      .mockResolvedValueOnce({
+        choices: [{ message: { content: JSON.stringify({ messages: ['a', 'b', 'c'] }) } }],
+      } as ChatCompletionResult);
+    const client: OpenAiChatClient = { chat: { completions: { create } } };
+    const service = createOpenAiService(client, { model: 'gpt-5-mini', retryDelaysMs: [0, 0] });
+
+    const result = await service.generateMessages({ occasion: 'birthday', relationship: 'mother' });
+
+    expect(result).toEqual(['a', 'b', 'c']);
+    expect(create).toHaveBeenCalledTimes(2);
+  });
+
+  it('gives up after exhausting all retry attempts and still throws OPENAI_UPSTREAM_ERROR (unchanged client-facing behavior)', async () => {
+    const create = jest.fn().mockRejectedValue(new Error('still down'));
+    const client: OpenAiChatClient = { chat: { completions: { create } } };
+    const service = createOpenAiService(client, { model: 'gpt-5-mini', retryDelaysMs: [0, 0] });
+
+    await expect(
+      service.generateMessages({ occasion: 'birthday', relationship: 'mother' }),
+    ).rejects.toMatchObject({ status: 502, code: 'OPENAI_UPSTREAM_ERROR' });
+    expect(create).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not retry on a parsing failure (invalid JSON), since that is not an upstream call failure', async () => {
+    const client = makeClientReturning('not json at all');
+    const create = client.chat.completions.create as jest.Mock;
+    const service = createOpenAiService(client, { model: 'gpt-5-mini', retryDelaysMs: [0, 0] });
+
+    await expect(
+      service.generateMessages({ occasion: 'birthday', relationship: 'mother' }),
+    ).rejects.toMatchObject({ code: 'OPENAI_INVALID_RESPONSE' });
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+
+  it('shares a single retry sequence between concurrent deduplicated calls (retry does not break dedup)', async () => {
+    const create = jest
+      .fn()
+      .mockRejectedValueOnce(new Error('transient'))
+      .mockResolvedValueOnce({
+        choices: [{ message: { content: JSON.stringify({ messages: ['a', 'b', 'c'] }) } }],
+      } as ChatCompletionResult);
+    const client: OpenAiChatClient = { chat: { completions: { create } } };
+    const service = createOpenAiService(client, { model: 'gpt-5-mini', retryDelaysMs: [0] });
+
+    const [r1, r2] = await Promise.all([
+      service.generateMessages({ occasion: 'birthday', relationship: 'mother' }),
+      service.generateMessages({ occasion: 'birthday', relationship: 'mother' }),
+    ]);
+
+    expect(r1).toEqual(['a', 'b', 'c']);
+    expect(r2).toEqual(['a', 'b', 'c']);
+    // Only ONE retry sequence (1 failed attempt + 1 successful retry = 2 calls
+    // total), shared by both concurrent callers -- not 4, which is what would
+    // happen if each caller triggered its own independent retry sequence.
+    expect(create).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('openaiService.generateMessages deduplication of in-flight calls', () => {
+  it('deduplicates concurrent calls with the same normalized occasion/relationship into a single OpenAI call', async () => {
+    const { client, resolve } = makeDeferredClient();
+    const service = createOpenAiService(client, { model: 'gpt-5-mini' });
+
+    const p1 = service.generateMessages({ occasion: 'Birthday', relationship: '  Mother ' });
+    const p2 = service.generateMessages({ occasion: 'birthday', relationship: 'mother' });
+
+    resolve(JSON.stringify({ messages: ['a', 'b', 'c'] }));
+
+    const [r1, r2] = await Promise.all([p1, p2]);
+
+    expect(client.chat.completions.create).toHaveBeenCalledTimes(1);
+    expect(r1).toEqual(['a', 'b', 'c']);
+    expect(r2).toEqual(['a', 'b', 'c']);
+  });
+
+  it('shares the same rejection between concurrent callers and shares a single retry sequence', async () => {
+    const { client, reject } = makeDeferredClient();
+    const service = createOpenAiService(client, { model: 'gpt-5-mini', retryDelaysMs: [0, 0] });
+
+    const p1 = service.generateMessages({ occasion: 'birthday', relationship: 'mother' });
+    const p2 = service.generateMessages({ occasion: 'birthday', relationship: 'mother' });
+
+    reject(new Error('network down'));
+
+    await expect(p1).rejects.toMatchObject({ code: 'OPENAI_UPSTREAM_ERROR' });
+    await expect(p2).rejects.toMatchObject({ code: 'OPENAI_UPSTREAM_ERROR' });
+    // 1 initial attempt + 2 retries = 3 calls total, shared by both callers
+    // (not 6 -- proves retry runs inside the deduplicated unit, not per-caller).
+    expect(client.chat.completions.create).toHaveBeenCalledTimes(3);
+  });
+
+  it('does NOT deduplicate sequential calls (proves this is not a time-based cache)', async () => {
+    const client = makeClientReturning(JSON.stringify({ messages: ['a', 'b', 'c'] }));
+    const service = createOpenAiService(client, { model: 'gpt-5-mini' });
+
+    await service.generateMessages({ occasion: 'birthday', relationship: 'mother' });
+    await service.generateMessages({ occasion: 'birthday', relationship: 'mother' });
+
+    expect(client.chat.completions.create).toHaveBeenCalledTimes(2);
+  });
+
+  it('clears the in-flight entry after a failure too, so a later call triggers a real new request', async () => {
+    const create = jest
+      .fn()
+      // All 3 attempts of the FIRST generateMessages call fail (1 initial + 2 retries)...
+      .mockRejectedValueOnce(new Error('network down'))
+      .mockRejectedValueOnce(new Error('network down'))
+      .mockRejectedValueOnce(new Error('network down'))
+      // ...and the SECOND, independent generateMessages call succeeds on its first attempt.
+      .mockResolvedValueOnce({
+        choices: [{ message: { content: JSON.stringify({ messages: ['a', 'b', 'c'] }) } }],
+      } as ChatCompletionResult);
+    const client: OpenAiChatClient = { chat: { completions: { create } } };
+    const service = createOpenAiService(client, { model: 'gpt-5-mini', retryDelaysMs: [0, 0] });
+
+    await expect(
+      service.generateMessages({ occasion: 'birthday', relationship: 'mother' }),
+    ).rejects.toMatchObject({ code: 'OPENAI_UPSTREAM_ERROR' });
+
+    const result = await service.generateMessages({ occasion: 'birthday', relationship: 'mother' });
+
+    expect(result).toEqual(['a', 'b', 'c']);
+    expect(create).toHaveBeenCalledTimes(4);
+  });
+
+  it('never shares the in-flight call between concurrent requests with different normalized input', async () => {
+    const client = makeClientReturning(JSON.stringify({ messages: ['a', 'b', 'c'] }));
+    const service = createOpenAiService(client, { model: 'gpt-5-mini' });
+
+    await Promise.all([
+      service.generateMessages({ occasion: 'birthday', relationship: 'mother' }),
+      service.generateMessages({ occasion: 'birthday', relationship: 'father' }),
+    ]);
+
+    expect(client.chat.completions.create).toHaveBeenCalledTimes(2);
+  });
+});
