@@ -15,6 +15,12 @@ const MESSAGE_COUNT = 3;
 // the retry sequence as a whole -- each attempt gets its own fresh timeout.
 const DEFAULT_RETRY_DELAYS_MS = [500, 1000];
 
+export const FALLBACK_MESSAGES: string[] = [
+  "Desejo a você um momento muito especial, cheio de alegria e carinho!",
+  "Que essa ocasião seja repleta de bons momentos e memórias felizes. Com todo o meu carinho!",
+  "Parabéns por esse momento importante — que venha acompanhado de muita felicidade!",
+];
+
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => {
     setTimeout(resolve, ms);
@@ -224,20 +230,31 @@ export function createOpenAiService(
           return { messages: cachedMessages, cached: true, fallback: false };
         }
 
-        return callOpenAi(input).then((messages) => {
-          cache
-            .set(key, {
-              occasion: input.occasion,
-              relationship: input.relationship,
-              messages,
-            })
-            .catch((err) => {
-              console.error("messageCache write failed", {
-                message: (err as Error).message,
+        return callOpenAi(input)
+          .then((messages) => {
+            cache
+              .set(key, {
+                occasion: input.occasion,
+                relationship: input.relationship,
+                messages,
+              })
+              .catch((err) => {
+                console.error("messageCache write failed", {
+                  message: (err as Error).message,
+                });
               });
-            });
-          return { messages, cached: false, fallback: false };
-        });
+            return { messages, cached: false, fallback: false };
+          })
+          .catch((err) => {
+            console.error(
+              "OpenAI generation failed after retries, returning fallback messages",
+              {
+                message: (err as Error).message,
+                code: (err as { code?: string }).code,
+              },
+            );
+            return { messages: FALLBACK_MESSAGES, cached: false, fallback: true };
+          });
       })
       .finally(() => {
         inFlightRequests.delete(key);

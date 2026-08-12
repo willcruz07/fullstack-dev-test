@@ -1,9 +1,9 @@
 import {
   createOpenAiService,
+  FALLBACK_MESSAGES,
   type OpenAiChatClient,
   type ChatCompletionResult,
 } from '../../src/services/openaiService';
-import AppError from '../../src/errors/AppError';
 
 function makeClientReturning(content: string): OpenAiChatClient {
   return {
@@ -136,52 +136,43 @@ describe('openaiService.generateMessages', () => {
     expect(systemPrompt.toLowerCase()).toContain('formal');
   });
 
-  it('throws an AppError with 502 OPENAI_UPSTREAM_ERROR when the client call fails on every retry attempt', async () => {
+  it('returns the fixed fallback messages when the client call fails on every retry attempt', async () => {
     const create = jest.fn().mockRejectedValue(new Error('network down'));
     const client: OpenAiChatClient = { chat: { completions: { create } } };
     const service = createOpenAiService(client, { model: 'gpt-5-mini', retryDelaysMs: [0, 0] });
 
-    await expect(
-      service.generateMessages({ occasion: 'birthday', relationship: 'mother' }),
-    ).rejects.toMatchObject({
-      status: 502,
-      code: 'OPENAI_UPSTREAM_ERROR',
-    });
+    const result = await service.generateMessages({ occasion: 'birthday', relationship: 'mother' });
+
+    expect(result).toEqual({ messages: FALLBACK_MESSAGES, cached: false, fallback: true });
     // 1 initial attempt + 2 retries (retryDelaysMs has 2 entries) = 3 total calls.
     expect(create).toHaveBeenCalledTimes(3);
   });
 
-  it('throws an AppError with 502 OPENAI_INVALID_RESPONSE when content is not valid JSON', async () => {
+  it('returns the fixed fallback messages when content is not valid JSON', async () => {
     const client = makeClientReturning('not json at all');
     const service = createOpenAiService(client, { model: 'gpt-5-mini' });
 
-    await expect(
-      service.generateMessages({ occasion: 'birthday', relationship: 'mother' }),
-    ).rejects.toMatchObject({
-      status: 502,
-      code: 'OPENAI_INVALID_RESPONSE',
-    });
+    const result = await service.generateMessages({ occasion: 'birthday', relationship: 'mother' });
+
+    expect(result).toEqual({ messages: FALLBACK_MESSAGES, cached: false, fallback: true });
   });
 
-  it('throws OPENAI_INVALID_RESPONSE when messages is not an array of 3 strings', async () => {
+  it('returns the fixed fallback messages when messages is not an array of 3 strings', async () => {
     const client = makeClientReturning(JSON.stringify({ messages: ['only one'] }));
     const service = createOpenAiService(client, { model: 'gpt-5-mini' });
 
-    await expect(
-      service.generateMessages({ occasion: 'birthday', relationship: 'mother' }),
-    ).rejects.toMatchObject({
-      status: 502,
-      code: 'OPENAI_INVALID_RESPONSE',
-    });
+    const result = await service.generateMessages({ occasion: 'birthday', relationship: 'mother' });
+
+    expect(result).toEqual({ messages: FALLBACK_MESSAGES, cached: false, fallback: true });
   });
 
-  it('throws OPENAI_INVALID_RESPONSE when a message entry is empty', async () => {
+  it('returns the fixed fallback messages when a message entry is empty', async () => {
     const client = makeClientReturning(JSON.stringify({ messages: ['a', '', 'c'] }));
     const service = createOpenAiService(client, { model: 'gpt-5-mini' });
 
-    await expect(
-      service.generateMessages({ occasion: 'birthday', relationship: 'mother' }),
-    ).rejects.toBeInstanceOf(AppError);
+    const result = await service.generateMessages({ occasion: 'birthday', relationship: 'mother' });
+
+    expect(result.fallback).toBe(true);
   });
 });
 
@@ -202,14 +193,14 @@ describe('openaiService.generateMessages retry on transient OpenAI failures', ()
     expect(create).toHaveBeenCalledTimes(2);
   });
 
-  it('gives up after exhausting all retry attempts and still throws OPENAI_UPSTREAM_ERROR (unchanged client-facing behavior)', async () => {
+  it('gives up after exhausting all retry attempts and returns a fallback result (never rejects)', async () => {
     const create = jest.fn().mockRejectedValue(new Error('still down'));
     const client: OpenAiChatClient = { chat: { completions: { create } } };
     const service = createOpenAiService(client, { model: 'gpt-5-mini', retryDelaysMs: [0, 0] });
 
-    await expect(
-      service.generateMessages({ occasion: 'birthday', relationship: 'mother' }),
-    ).rejects.toMatchObject({ status: 502, code: 'OPENAI_UPSTREAM_ERROR' });
+    const result = await service.generateMessages({ occasion: 'birthday', relationship: 'mother' });
+
+    expect(result).toEqual({ messages: FALLBACK_MESSAGES, cached: false, fallback: true });
     expect(create).toHaveBeenCalledTimes(3);
   });
 
@@ -218,9 +209,9 @@ describe('openaiService.generateMessages retry on transient OpenAI failures', ()
     const create = client.chat.completions.create as jest.Mock;
     const service = createOpenAiService(client, { model: 'gpt-5-mini', retryDelaysMs: [0, 0] });
 
-    await expect(
-      service.generateMessages({ occasion: 'birthday', relationship: 'mother' }),
-    ).rejects.toMatchObject({ code: 'OPENAI_INVALID_RESPONSE' });
+    const result = await service.generateMessages({ occasion: 'birthday', relationship: 'mother' });
+
+    expect(result.fallback).toBe(true);
     expect(create).toHaveBeenCalledTimes(1);
   });
 
@@ -265,7 +256,7 @@ describe('openaiService.generateMessages deduplication of in-flight calls', () =
     expect(r2).toEqual({ messages: ['a', 'b', 'c'], cached: false, fallback: false });
   });
 
-  it('shares the same rejection between concurrent callers and shares a single retry sequence', async () => {
+  it('shares the same fallback result between concurrent callers and shares a single retry sequence', async () => {
     const { client, reject } = makeDeferredClient();
     const service = createOpenAiService(client, { model: 'gpt-5-mini', retryDelaysMs: [0, 0] });
 
@@ -274,8 +265,10 @@ describe('openaiService.generateMessages deduplication of in-flight calls', () =
 
     reject(new Error('network down'));
 
-    await expect(p1).rejects.toMatchObject({ code: 'OPENAI_UPSTREAM_ERROR' });
-    await expect(p2).rejects.toMatchObject({ code: 'OPENAI_UPSTREAM_ERROR' });
+    const [r1, r2] = await Promise.all([p1, p2]);
+
+    expect(r1).toEqual({ messages: FALLBACK_MESSAGES, cached: false, fallback: true });
+    expect(r2).toEqual({ messages: FALLBACK_MESSAGES, cached: false, fallback: true });
     // 1 initial attempt + 2 retries = 3 calls total, shared by both callers
     // (not 6 -- proves retry runs inside the deduplicated unit, not per-caller).
     expect(client.chat.completions.create).toHaveBeenCalledTimes(3);
@@ -305,9 +298,8 @@ describe('openaiService.generateMessages deduplication of in-flight calls', () =
     const client: OpenAiChatClient = { chat: { completions: { create } } };
     const service = createOpenAiService(client, { model: 'gpt-5-mini', retryDelaysMs: [0, 0] });
 
-    await expect(
-      service.generateMessages({ occasion: 'birthday', relationship: 'mother' }),
-    ).rejects.toMatchObject({ code: 'OPENAI_UPSTREAM_ERROR' });
+    const firstResult = await service.generateMessages({ occasion: 'birthday', relationship: 'mother' });
+    expect(firstResult.fallback).toBe(true);
 
     const result = await service.generateMessages({ occasion: 'birthday', relationship: 'mother' });
 
@@ -402,6 +394,23 @@ describe('openaiService.generateMessages cache', () => {
     const result = await service.generateMessages({ occasion: 'birthday', relationship: 'mother' });
 
     expect(result).toEqual({ messages: ['a', 'b', 'c'], cached: false, fallback: false });
+  });
+
+  it('does not write a fallback result to the cache', async () => {
+    const create = jest.fn().mockRejectedValue(new Error('network down'));
+    const client: OpenAiChatClient = { chat: { completions: { create } } };
+    const { cache, setCalls } = makeFakeCache();
+    const service = createOpenAiService(client, {
+      model: 'gpt-5-mini',
+      retryDelaysMs: [0, 0],
+      cache,
+    });
+
+    const result = await service.generateMessages({ occasion: 'birthday', relationship: 'mother' });
+
+    expect(result.fallback).toBe(true);
+    await Promise.resolve();
+    expect(setCalls).toEqual([]);
   });
 
   it('defaults to a no-op cache (always miss) when none is provided', async () => {
