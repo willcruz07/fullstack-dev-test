@@ -6,7 +6,6 @@ jest.mock('../../src/services/openaiService', () => ({
 
 import request from 'supertest';
 import createApp from '../../src/app';
-import AppError from '../../src/errors/AppError';
 
 describe('POST /messages', () => {
   let app: ReturnType<typeof createApp>;
@@ -16,19 +15,58 @@ describe('POST /messages', () => {
     app = createApp();
   });
 
-  it('returns 200 with 3 messages for a valid request', async () => {
-    mockGenerateMessages.mockResolvedValue(['one', 'two', 'three']);
+  it('returns 200 with 3 messages, cached:false and fallback:false for a fresh generation', async () => {
+    mockGenerateMessages.mockResolvedValue({
+      messages: ['one', 'two', 'three'],
+      cached: false,
+      fallback: false,
+    });
 
     const response = await request(app)
       .post('/messages')
       .send({ occasion: 'birthday', relationship: 'mother' });
 
     expect(response.status).toBe(200);
-    expect(response.body).toEqual({ messages: ['one', 'two', 'three'] });
+    expect(response.body).toEqual({
+      messages: ['one', 'two', 'three'],
+      cached: false,
+      fallback: false,
+    });
+  });
+
+  it('returns 200 with cached:true when the service reports a cache hit', async () => {
+    mockGenerateMessages.mockResolvedValue({
+      messages: ['one', 'two', 'three'],
+      cached: true,
+      fallback: false,
+    });
+
+    const response = await request(app)
+      .post('/messages')
+      .send({ occasion: 'birthday', relationship: 'mother' });
+
+    expect(response.status).toBe(200);
+    expect(response.body.cached).toBe(true);
+  });
+
+  it('returns 200 with fallback:true when the service reports an OpenAI failure', async () => {
+    mockGenerateMessages.mockResolvedValue({
+      messages: ['fallback one', 'fallback two', 'fallback three'],
+      cached: false,
+      fallback: true,
+    });
+
+    const response = await request(app)
+      .post('/messages')
+      .send({ occasion: 'birthday', relationship: 'mother' });
+
+    expect(response.status).toBe(200);
+    expect(response.body.fallback).toBe(true);
+    expect(response.body.messages).toEqual(['fallback one', 'fallback two', 'fallback three']);
   });
 
   it('accepts free-form descriptive text for occasion and relationship', async () => {
-    mockGenerateMessages.mockResolvedValue(['one', 'two', 'three']);
+    mockGenerateMessages.mockResolvedValue({ messages: ['one', 'two', 'three'], cached: false, fallback: false });
 
     const response = await request(app)
       .post('/messages')
@@ -69,32 +107,6 @@ describe('POST /messages', () => {
     expect(response.body.error.code).toBe('VALIDATION_ERROR');
   });
 
-  it('returns 502 OPENAI_UPSTREAM_ERROR when the OpenAI service fails upstream', async () => {
-    mockGenerateMessages.mockRejectedValue(
-      new AppError({ status: 502, code: 'OPENAI_UPSTREAM_ERROR', message: 'boom' }),
-    );
-
-    const response = await request(app)
-      .post('/messages')
-      .send({ occasion: 'birthday', relationship: 'mother' });
-
-    expect(response.status).toBe(502);
-    expect(response.body.error.code).toBe('OPENAI_UPSTREAM_ERROR');
-  });
-
-  it('returns 502 OPENAI_INVALID_RESPONSE when the OpenAI service returns an invalid shape', async () => {
-    mockGenerateMessages.mockRejectedValue(
-      new AppError({ status: 502, code: 'OPENAI_INVALID_RESPONSE', message: 'bad shape' }),
-    );
-
-    const response = await request(app)
-      .post('/messages')
-      .send({ occasion: 'birthday', relationship: 'mother' });
-
-    expect(response.status).toBe(502);
-    expect(response.body.error.code).toBe('OPENAI_INVALID_RESPONSE');
-  });
-
   it('returns 500 INTERNAL_ERROR for an unexpected error', async () => {
     mockGenerateMessages.mockRejectedValue(new Error('totally unexpected'));
 
@@ -128,7 +140,7 @@ describe('POST /messages', () => {
   });
 
   it('includes Access-Control-Allow-Origin on a normal POST /messages response', async () => {
-    mockGenerateMessages.mockResolvedValue(['one', 'two', 'three']);
+    mockGenerateMessages.mockResolvedValue({ messages: ['one', 'two', 'three'], cached: false, fallback: false });
 
     const response = await request(app)
       .post('/messages')
@@ -158,7 +170,7 @@ describe('POST /messages rate limiting', () => {
   beforeEach(() => {
     jest.resetModules();
     mockGenerateMessages.mockReset();
-    mockGenerateMessages.mockResolvedValue(['one', 'two', 'three']);
+    mockGenerateMessages.mockResolvedValue({ messages: ['one', 'two', 'three'], cached: false, fallback: false });
     process.env.RATE_LIMIT_WINDOW_MS = '60000';
     process.env.RATE_LIMIT_MAX_REQUESTS = '2';
   });

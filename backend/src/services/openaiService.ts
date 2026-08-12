@@ -1,7 +1,11 @@
 import OpenAI from "openai";
 import AppError from "../errors/AppError";
 import { getEnv } from "../config/env";
-import { noopMessageCache, type MessageCache } from "./messageCache";
+import {
+  noopMessageCache,
+  getDefaultMessageCache,
+  type MessageCache,
+} from "./messageCache";
 
 const MESSAGE_COUNT = 3;
 
@@ -281,6 +285,8 @@ export function getOpenAiService(): OpenAiService {
       client as unknown as OpenAiChatClient,
       {
         model: env.openaiModel,
+        maxOutputTokens: env.openaiMaxOutputTokens,
+        cache: getDefaultMessageCache(),
       },
     );
   }

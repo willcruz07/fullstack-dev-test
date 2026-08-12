@@ -18,8 +18,8 @@ export async function postMessages(req: Request, res: Response, next: NextFuncti
 
   try {
     const service = getOpenAiService();
-    const messages = await service.generateMessages(validation.data);
-    res.status(200).json({ messages });
+    const result = await service.generateMessages(validation.data);
+    res.status(200).json(result);
   } catch (err) {
     next(err);
   }
