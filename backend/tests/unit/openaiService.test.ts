@@ -50,7 +50,11 @@ describe('openaiService.generateMessages', () => {
 
     const result = await service.generateMessages({ occasion: 'birthday', relationship: 'mother' });
 
-    expect(result).toEqual(['msg one', 'msg two', 'msg three']);
+    expect(result).toEqual({
+      messages: ['msg one', 'msg two', 'msg three'],
+      cached: false,
+      fallback: false,
+    });
   });
 
   it('calls the OpenAI client with the configured model and json response format', async () => {
@@ -194,7 +198,7 @@ describe('openaiService.generateMessages retry on transient OpenAI failures', ()
 
     const result = await service.generateMessages({ occasion: 'birthday', relationship: 'mother' });
 
-    expect(result).toEqual(['a', 'b', 'c']);
+    expect(result).toEqual({ messages: ['a', 'b', 'c'], cached: false, fallback: false });
     expect(create).toHaveBeenCalledTimes(2);
   });
 
@@ -235,8 +239,8 @@ describe('openaiService.generateMessages retry on transient OpenAI failures', ()
       service.generateMessages({ occasion: 'birthday', relationship: 'mother' }),
     ]);
 
-    expect(r1).toEqual(['a', 'b', 'c']);
-    expect(r2).toEqual(['a', 'b', 'c']);
+    expect(r1).toEqual({ messages: ['a', 'b', 'c'], cached: false, fallback: false });
+    expect(r2).toEqual({ messages: ['a', 'b', 'c'], cached: false, fallback: false });
     // Only ONE retry sequence (1 failed attempt + 1 successful retry = 2 calls
     // total), shared by both concurrent callers -- not 4, which is what would
     // happen if each caller triggered its own independent retry sequence.
@@ -257,8 +261,8 @@ describe('openaiService.generateMessages deduplication of in-flight calls', () =
     const [r1, r2] = await Promise.all([p1, p2]);
 
     expect(client.chat.completions.create).toHaveBeenCalledTimes(1);
-    expect(r1).toEqual(['a', 'b', 'c']);
-    expect(r2).toEqual(['a', 'b', 'c']);
+    expect(r1).toEqual({ messages: ['a', 'b', 'c'], cached: false, fallback: false });
+    expect(r2).toEqual({ messages: ['a', 'b', 'c'], cached: false, fallback: false });
   });
 
   it('shares the same rejection between concurrent callers and shares a single retry sequence', async () => {
@@ -307,7 +311,7 @@ describe('openaiService.generateMessages deduplication of in-flight calls', () =
 
     const result = await service.generateMessages({ occasion: 'birthday', relationship: 'mother' });
 
-    expect(result).toEqual(['a', 'b', 'c']);
+    expect(result).toEqual({ messages: ['a', 'b', 'c'], cached: false, fallback: false });
     expect(create).toHaveBeenCalledTimes(4);
   });
 
@@ -320,6 +324,95 @@ describe('openaiService.generateMessages deduplication of in-flight calls', () =
       service.generateMessages({ occasion: 'birthday', relationship: 'father' }),
     ]);
 
+    expect(client.chat.completions.create).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('openaiService.generateMessages cache', () => {
+  function makeFakeCache(initial: Record<string, string[]> = {}) {
+    const store = { ...initial };
+    const setCalls: Array<{ key: string; messages: string[] }> = [];
+    return {
+      cache: {
+        get: async (key: string) => store[key] ?? null,
+        set: async (key: string, entry: { messages: string[] }) => {
+          store[key] = entry.messages;
+          setCalls.push({ key, messages: entry.messages });
+        },
+      },
+      setCalls,
+    };
+  }
+
+  it('returns a cache hit without calling the OpenAI client', async () => {
+    const key = JSON.stringify(['birthday', 'mother']);
+    const { cache } = makeFakeCache({ [key]: ['cached one', 'cached two', 'cached three'] });
+    const client = makeClientReturning(JSON.stringify({ messages: ['a', 'b', 'c'] }));
+    const service = createOpenAiService(client, { model: 'gpt-5-mini', cache });
+
+    const result = await service.generateMessages({ occasion: 'birthday', relationship: 'mother' });
+
+    expect(result).toEqual({
+      messages: ['cached one', 'cached two', 'cached three'],
+      cached: true,
+      fallback: false,
+    });
+    expect(client.chat.completions.create).not.toHaveBeenCalled();
+  });
+
+  it('writes a successful generation to the cache and reports cached:false', async () => {
+    const { cache, setCalls } = makeFakeCache();
+    const client = makeClientReturning(JSON.stringify({ messages: ['a', 'b', 'c'] }));
+    const service = createOpenAiService(client, { model: 'gpt-5-mini', cache });
+
+    const result = await service.generateMessages({ occasion: 'birthday', relationship: 'mother' });
+
+    expect(result).toEqual({ messages: ['a', 'b', 'c'], cached: false, fallback: false });
+    await Promise.resolve();
+    expect(setCalls).toEqual([
+      { key: JSON.stringify(['birthday', 'mother']), messages: ['a', 'b', 'c'] },
+    ]);
+  });
+
+  it('treats a cache read failure as a miss and still returns a live generation', async () => {
+    const client = makeClientReturning(JSON.stringify({ messages: ['a', 'b', 'c'] }));
+    const cache = {
+      get: async () => {
+        throw new Error('firestore unavailable');
+      },
+      set: async () => {},
+    };
+    const service = createOpenAiService(client, { model: 'gpt-5-mini', cache });
+
+    const result = await service.generateMessages({ occasion: 'birthday', relationship: 'mother' });
+
+    expect(result).toEqual({ messages: ['a', 'b', 'c'], cached: false, fallback: false });
+  });
+
+  it('does not fail the request when the cache write fails', async () => {
+    const client = makeClientReturning(JSON.stringify({ messages: ['a', 'b', 'c'] }));
+    const cache = {
+      get: async () => null,
+      set: async () => {
+        throw new Error('firestore write failed');
+      },
+    };
+    const service = createOpenAiService(client, { model: 'gpt-5-mini', cache });
+
+    const result = await service.generateMessages({ occasion: 'birthday', relationship: 'mother' });
+
+    expect(result).toEqual({ messages: ['a', 'b', 'c'], cached: false, fallback: false });
+  });
+
+  it('defaults to a no-op cache (always miss) when none is provided', async () => {
+    const client = makeClientReturning(JSON.stringify({ messages: ['a', 'b', 'c'] }));
+    const service = createOpenAiService(client, { model: 'gpt-5-mini' });
+
+    await service.generateMessages({ occasion: 'birthday', relationship: 'mother' });
+    await service.generateMessages({ occasion: 'birthday', relationship: 'mother' });
+
+    // No cache configured -> in-flight dedup doesn't apply across sequential
+    // calls -> both hit the OpenAI client for real.
     expect(client.chat.completions.create).toHaveBeenCalledTimes(2);
   });
 });

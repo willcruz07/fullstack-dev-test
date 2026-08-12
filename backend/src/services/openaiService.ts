@@ -1,6 +1,7 @@
 import OpenAI from "openai";
 import AppError from "../errors/AppError";
 import { getEnv } from "../config/env";
+import { noopMessageCache, type MessageCache } from "./messageCache";
 
 const MESSAGE_COUNT = 3;
 
@@ -23,6 +24,12 @@ function delay(ms: number): Promise<void> {
 export interface GenerateMessagesInput {
   occasion: string;
   relationship: string;
+}
+
+export interface GenerateMessagesResult {
+  messages: string[];
+  cached: boolean;
+  fallback: boolean;
 }
 
 export interface ChatMessage {
@@ -48,7 +55,7 @@ export interface OpenAiChatClient {
 }
 
 export interface OpenAiService {
-  generateMessages: (input: GenerateMessagesInput) => Promise<string[]>;
+  generateMessages: (input: GenerateMessagesInput) => Promise<GenerateMessagesResult>;
 }
 
 function buildPrompt({
@@ -115,6 +122,7 @@ export interface CreateOpenAiServiceOptions {
    */
   retryDelaysMs?: number[];
   maxOutputTokens?: number;
+  cache?: MessageCache;
 }
 
 export function createOpenAiService(
@@ -124,13 +132,14 @@ export function createOpenAiService(
   const model = options.model || getEnv().openaiModel;
   const retryDelaysMs = options.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
   const maxOutputTokens = options.maxOutputTokens ?? getEnv().openaiMaxOutputTokens;
+  const cache = options.cache ?? noopMessageCache;
 
   // In-flight request deduplication: concurrent calls with the same normalized
   // occasion/relationship reuse the same OpenAI call instead of triggering a new
   // one. This is NOT a time-based cache -- the entry is removed as soon as the
   // in-flight call settles (success or failure), via the `finally` below, so a
   // later call with the same input always triggers a real new OpenAI request.
-  const inFlightRequests = new Map<string, Promise<string[]>>();
+  const inFlightRequests = new Map<string, Promise<GenerateMessagesResult>>();
 
   async function callOpenAi({
     occasion,
@@ -191,16 +200,49 @@ export function createOpenAiService(
     return parsed.messages;
   }
 
-  function generateMessages(input: GenerateMessagesInput): Promise<string[]> {
+  function generateMessages(
+    input: GenerateMessagesInput,
+  ): Promise<GenerateMessagesResult> {
     const key = normalizeDedupeKey(input);
+
     const existing = inFlightRequests.get(key);
     if (existing) {
       return existing;
     }
 
-    const request = callOpenAi(input).finally(() => {
-      inFlightRequests.delete(key);
-    });
+    const request = cache
+      .get(key)
+      .catch((err) => {
+        console.error(
+          "messageCache read failed, falling back to a live generation",
+          { message: (err as Error).message },
+        );
+        return null;
+      })
+      .then((cachedMessages) => {
+        if (cachedMessages) {
+          return { messages: cachedMessages, cached: true, fallback: false };
+        }
+
+        return callOpenAi(input).then((messages) => {
+          cache
+            .set(key, {
+              occasion: input.occasion,
+              relationship: input.relationship,
+              messages,
+            })
+            .catch((err) => {
+              console.error("messageCache write failed", {
+                message: (err as Error).message,
+              });
+            });
+          return { messages, cached: false, fallback: false };
+        });
+      })
+      .finally(() => {
+        inFlightRequests.delete(key);
+      });
+
     inFlightRequests.set(key, request);
     return request;
   }
