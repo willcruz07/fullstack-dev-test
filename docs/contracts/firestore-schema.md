@@ -1,9 +1,11 @@
 # Modelo de dados Firestore — smash-gift
 
-Este documento é a fonte única de verdade do modelo de dados Firestore usado **diretamente pelos
-clientes** (`web/` via Firebase Client SDK, `mobile/` via FlutterFire) depois do login Google. Ao
-contrário do contrato HTTP (`docs/contracts/api-contracts.md`), o backend **não medeia** esse acesso —
-é integração cliente → Firestore, protegida por Firestore Security Rules em vez de lógica de servidor.
+Este documento é a fonte única de verdade do modelo de dados Firestore do projeto — tanto das coleções
+usadas **diretamente pelos clientes** (`web/` via Firebase Client SDK, `mobile/` via FlutterFire) depois
+do login Google, quanto das coleções de **uso exclusivo do backend** via Firebase Admin SDK. Para as
+primeiras, o backend não medeia o acesso — é integração cliente → Firestore, protegida por Firestore
+Security Rules em vez de lógica de servidor. Para as segundas, o Admin SDK ignora as Security Rules por
+design; a proteção contra acesso indevido é a própria regra negando qualquer leitura/escrita de cliente.
 
 ## Responsabilidade
 
@@ -59,6 +61,31 @@ necessidade de update/delete nesta rodada — se o produto quiser "limpar histó
 isso é decisão de spec futura.
 
 Leitura: listagem ordenada por `createdAt` desc, para uma tela/visão simples de "Histórico".
+
+## Coleções de uso exclusivo do backend
+
+### `messageCache/{cacheKeyHash}`
+
+Cache persistente de gerações de `POST /messages`, para reaproveitar o resultado quando `occasion` +
+`relationship` normalizados são idênticos aos de uma geração anterior (de qualquer usuário, guest ou
+autenticado). Ver `docs/specs/2026-08-12-backend-generation-improvements-design.md` para o desenho
+completo. Acessado exclusivamente pelo backend via Admin SDK — nenhum cliente lê ou escreve aqui.
+
+Campos:
+
+- `occasion`: `string` — valor original (não normalizado), mantido para depuração.
+- `relationship`: `string` — valor original (não normalizado), mantido para depuração.
+- `messages`: `string[]` — as 3 mensagens geradas, reaproveitadas em cache hits.
+- `createdAt`: `timestamp` — momento da primeira geração para essa chave.
+- `hitCount`: `number` — quantas vezes o cache foi reaproveitado desde a criação; começa em `0`.
+
+`{cacheKeyHash}` é o SHA-256 (hex) da chave normalizada (`trim()` + `toLowerCase()` de cada campo), nunca
+o texto original do usuário — evita expor conteúdo livre digitado pelo usuário no ID do documento.
+
+Escrita: `set` (criação) após uma geração bem-sucedida (não-fallback); `hitCount` incrementado em cache
+hits. Entradas expiram `MESSAGE_CACHE_TTL_MS` (default 6 horas) depois de `createdAt` — a expiração é
+checada em runtime pelo backend ao ler o documento, não há campo de expiração explícito nem exclusão
+automática do documento.
 
 ## Regras de segurança
 
@@ -116,8 +143,14 @@ service cloud.firestore {
       }
     }
 
-    // Nega qualquer coisa fora de users/{uid} e sua subcoleção history — Firestore já nega por padrão
-    // o que não bate com nenhuma regra, isso só torna a intenção explícita.
+    // messageCache é de uso exclusivo do backend (Admin SDK, que ignora estas regras) — nenhum
+    // cliente deve ler ou escrever aqui.
+    match /messageCache/{cacheKeyHash} {
+      allow read, write: if false;
+    }
+
+    // Nega qualquer coisa fora das coleções acima — Firestore já nega por padrão o que não bate com
+    // nenhuma regra, isso só torna a intenção explícita.
     match /{document=**} {
       allow read, write: if false;
     }

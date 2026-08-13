@@ -148,6 +148,11 @@ Campos:
   trim (não é um enum fixo — o usuário escreve com as próprias palavras).
 - `relationship`: `string`, obrigatório — texto livre descrevendo a relação com o destinatário, entre 1
   e 300 caracteres após trim (mesmo formato de `occasion`).
+- `regenerate`: `boolean`, opcional (default `false`) — quando `true`, pula o cache persistente e força
+  uma geração nova na OpenAI, mesmo que exista uma entrada de cache válida para o mesmo
+  `occasion`+`relationship`. Usado pelo botão "gerar outras opções" do cliente, para não devolver a mesma
+  sugestão que o usuário já viu. Não afeta a deduplicação de chamadas concorrentes idênticas (ver nota de
+  resiliência abaixo), só a leitura do cache persistente.
 
 Exemplo:
 
@@ -163,8 +168,13 @@ Response de sucesso (200):
 Campos:
 
 - `messages`: `string[]` — exatamente 3 opções de mensagens geradas.
+- `cached`: `boolean` — `true` quando a resposta veio do cache persistente (nenhuma chamada à OpenAI foi
+  feita para esta requisição), `false` quando foi uma geração nova.
+- `fallback`: `boolean` — `true` quando a OpenAI falhou (upstream ou resposta inválida) mesmo após as
+  tentativas de retry, e `messages` contém o conjunto fixo de mensagens genéricas pré-definidas em vez de
+  conteúdo gerado para o contexto informado. Nunca `true` ao mesmo tempo que `cached`.
 
-Exemplo:
+Exemplo (geração nova):
 
 ```json
 {
@@ -172,7 +182,9 @@ Exemplo:
     "Feliz aniversário! Que seu dia seja tão especial quanto você.",
     "Que este novo ciclo seja cheio de alegria, saúde e momentos inesquecíveis.",
     "Hoje é dia de celebrar você e tudo de bonito que representa para nossa família."
-  ]
+  ],
+  "cached": false,
+  "fallback": false
 }
 ```
 
@@ -183,15 +195,20 @@ Erros possíveis:
 - `413 PAYLOAD_TOO_LARGE` — corpo da requisição excede 10kb (limite global aplicado pelo `express.json`,
   hoje afeta apenas esta rota).
 - `429 RATE_LIMITED` — cliente excedeu o limite de requisições (10 por IP por minuto, configurável).
-- `502 OPENAI_UPSTREAM_ERROR` — falha de rede, timeout ou erro da própria OpenAI ao gerar as mensagens,
-  após esgotar as tentativas de retry (até 3 tentativas totais, com atraso curto entre elas).
-- `502 OPENAI_INVALID_RESPONSE` — resposta da OpenAI não pôde ser interpretada como 3 mensagens válidas.
 - `500 INTERNAL_ERROR` — erro interno inesperado.
+
+Nota sobre falhas da OpenAI: `502 OPENAI_UPSTREAM_ERROR` e `502 OPENAI_INVALID_RESPONSE` **não ocorrem
+mais no caminho normal de geração** — uma falha da OpenAI (após esgotar as tentativas de retry) ou uma
+resposta que não pôde ser interpretada como 3 mensagens válidas agora resulta em `200` com
+`fallback: true`, não em erro. Esses dois códigos continuam reservados no formato de erro genérico do
+backend apenas para o caso, não esperado, de uma falha ocorrer fora do caminho coberto pelo fallback.
 
 Nota de resiliência: chamadas concorrentes com o mesmo `occasion`+`relationship` (normalizados) enquanto
 uma chamada à OpenAI já está em andamento são deduplicadas — a segunda requisição reaproveita o
-resultado em voo, sem gerar uma nova chamada. Isso não é cache: uma requisição feita depois que a
-anterior já terminou sempre gera um resultado novo.
+resultado em voo, sem gerar uma nova chamada. Isso é distinto do cache persistente (`cached`): dedup só
+vale para chamadas concorrentes; o cache vale entre requisições de qualquer usuário ao longo do tempo,
+sem expiração nesta rodada — ver
+[`docs/specs/2026-08-12-backend-generation-improvements-design.md`](../specs/2026-08-12-backend-generation-improvements-design.md).
 
 Nota de autenticação (base preparada, não usada ainda): o backend já possui middleware de validação de
 Firebase ID token (`verifyFirebaseToken`), testado isoladamente, mas ainda não aplicado a nenhuma rota.

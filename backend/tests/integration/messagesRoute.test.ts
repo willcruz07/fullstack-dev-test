@@ -65,6 +65,23 @@ describe('POST /messages', () => {
     expect(response.body.messages).toEqual(['fallback one', 'fallback two', 'fallback three']);
   });
 
+  it('forwards regenerate:true to the service when the client requests a fresh generation', async () => {
+    mockGenerateMessages.mockResolvedValue({
+      messages: ['fresh one', 'fresh two', 'fresh three'],
+      cached: false,
+      fallback: false,
+    });
+
+    const response = await request(app)
+      .post('/messages')
+      .send({ occasion: 'birthday', relationship: 'mother', regenerate: true });
+
+    expect(response.status).toBe(200);
+    expect(mockGenerateMessages).toHaveBeenCalledWith(
+      expect.objectContaining({ regenerate: true }),
+    );
+  });
+
   it('accepts free-form descriptive text for occasion and relationship', async () => {
     mockGenerateMessages.mockResolvedValue({ messages: ['one', 'two', 'three'], cached: false, fallback: false });
 

@@ -81,6 +81,34 @@ void main() {
       expect(controller.errorMessage, isNotNull);
     });
 
+    test('generate() defaults regenerate to false', () async {
+      final repository = _FakeMessageRepository.success(
+        const MessageGenerationResult(messages: ['A', 'B', 'C']),
+      );
+      final controller = MessageGenerationController(repository);
+
+      await controller.generate(occasion: 'birthday', relationship: 'mother');
+
+      expect(
+        repository.lastRequest,
+        isA<MessageGenerationRequest>().having((r) => r.regenerate, 'regenerate', false),
+      );
+    });
+
+    test('generate(regenerate: true) forwards regenerate to the request', () async {
+      final repository = _FakeMessageRepository.success(
+        const MessageGenerationResult(messages: ['A', 'B', 'C']),
+      );
+      final controller = MessageGenerationController(repository);
+
+      await controller.generate(occasion: 'birthday', relationship: 'mother', regenerate: true);
+
+      expect(
+        repository.lastRequest,
+        isA<MessageGenerationRequest>().having((r) => r.regenerate, 'regenerate', true),
+      );
+    });
+
     test('reset() clears state back to idle', () async {
       final controller = MessageGenerationController(
         _FakeMessageRepository.success(const MessageGenerationResult(messages: ['A'])),

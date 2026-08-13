@@ -5,6 +5,7 @@ export interface ValidMessagesRequest {
   data: {
     occasion: string;
     relationship: string;
+    regenerate: boolean;
   };
 }
 
@@ -42,6 +43,17 @@ function validateField(
   return trimmed;
 }
 
+function validateRegenerate(value: unknown, errors: string[]): boolean {
+  if (value === undefined || value === null) {
+    return false;
+  }
+  if (typeof value !== "boolean") {
+    errors.push("regenerate must be a boolean");
+    return false;
+  }
+  return value;
+}
+
 /**
  * Validates the body of POST /messages. Returns either
  * { valid: true, data: { occasion, relationship } } or
@@ -60,6 +72,7 @@ export function validateMessagesRequest(
     source.relationship,
     errors,
   );
+  const regenerate = validateRegenerate(source.regenerate, errors);
 
   if (errors.length > 0) {
     return { valid: false, errors };
@@ -70,6 +83,7 @@ export function validateMessagesRequest(
     data: {
       occasion: occasion as string,
       relationship: relationship as string,
+      regenerate,
     },
   };
 }

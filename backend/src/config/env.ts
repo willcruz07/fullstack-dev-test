@@ -7,6 +7,8 @@ export interface Env {
   openaiTimeoutMs: number;
   openaiMaxOutputTokens: number;
 
+  messageCacheTtlMs: number;
+
   firebaseProjectId: string;
   firebaseClientEmail: string;
   firebasePrivateKey: string;
@@ -30,7 +32,9 @@ export function getEnv(): Env {
     openaiApiKey: process.env.OPENAI_API_KEY || "",
     openaiModel: process.env.OPENAI_MODEL || "gpt-5-mini",
     openaiTimeoutMs: parseIntOr(process.env.OPENAI_TIMEOUT_MS, 20000),
-    openaiMaxOutputTokens: parseIntOr(process.env.OPENAI_MAX_OUTPUT_TOKENS, 400),
+    openaiMaxOutputTokens: parseIntOr(process.env.OPENAI_MAX_OUTPUT_TOKENS, 600),
+
+    messageCacheTtlMs: parseIntOr(process.env.MESSAGE_CACHE_TTL_MS, 21600000),
 
     firebaseProjectId: process.env.FIREBASE_PROJECT_ID || "",
     firebaseClientEmail: process.env.FIREBASE_CLIENT_EMAIL || "",

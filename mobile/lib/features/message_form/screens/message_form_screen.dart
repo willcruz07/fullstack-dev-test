@@ -72,6 +72,7 @@ class _MessageFormScreenState extends State<MessageFormScreen> {
             relationship: relationship,
             authController: widget.authController,
             historyRepository: widget.historyRepository,
+            repository: widget.repository,
           ),
         ),
       );

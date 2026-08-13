@@ -100,25 +100,36 @@ describe('openaiService.generateMessages', () => {
     expect(systemPrompt.toLowerCase()).toContain('ignore');
   });
 
-  it('passes max_tokens to the OpenAI client, defaulting to 400', async () => {
+  it('passes max_completion_tokens to the OpenAI client, defaulting to 600', async () => {
     const client = makeClientReturning(JSON.stringify({ messages: ['a', 'b', 'c'] }));
     const service = createOpenAiService(client, { model: 'gpt-5-mini' });
 
     await service.generateMessages({ occasion: 'birthday', relationship: 'mother' });
 
     expect(client.chat.completions.create).toHaveBeenCalledWith(
-      expect.objectContaining({ max_tokens: 400 }),
+      expect.objectContaining({ max_completion_tokens: 600 }),
     );
   });
 
-  it('passes a configured max_tokens override to the OpenAI client', async () => {
+  it('passes reasoning_effort "minimal" to the OpenAI client on every call', async () => {
+    const client = makeClientReturning(JSON.stringify({ messages: ['a', 'b', 'c'] }));
+    const service = createOpenAiService(client, { model: 'gpt-5-mini' });
+
+    await service.generateMessages({ occasion: 'birthday', relationship: 'mother' });
+
+    expect(client.chat.completions.create).toHaveBeenCalledWith(
+      expect.objectContaining({ reasoning_effort: 'minimal' }),
+    );
+  });
+
+  it('passes a configured max_completion_tokens override to the OpenAI client', async () => {
     const client = makeClientReturning(JSON.stringify({ messages: ['a', 'b', 'c'] }));
     const service = createOpenAiService(client, { model: 'gpt-5-mini', maxOutputTokens: 250 });
 
     await service.generateMessages({ occasion: 'birthday', relationship: 'mother' });
 
     expect(client.chat.completions.create).toHaveBeenCalledWith(
-      expect.objectContaining({ max_tokens: 250 }),
+      expect.objectContaining({ max_completion_tokens: 250 }),
     );
   });
 
@@ -423,5 +434,59 @@ describe('openaiService.generateMessages cache', () => {
     // No cache configured -> in-flight dedup doesn't apply across sequential
     // calls -> both hit the OpenAI client for real.
     expect(client.chat.completions.create).toHaveBeenCalledTimes(2);
+  });
+
+  it('bypasses a cache hit and calls the OpenAI client when regenerate is true', async () => {
+    const key = JSON.stringify(['birthday', 'mother']);
+    const { cache } = makeFakeCache({ [key]: ['cached one', 'cached two', 'cached three'] });
+    const client = makeClientReturning(JSON.stringify({ messages: ['fresh a', 'fresh b', 'fresh c'] }));
+    const service = createOpenAiService(client, { model: 'gpt-5-mini', cache });
+
+    const result = await service.generateMessages({
+      occasion: 'birthday',
+      relationship: 'mother',
+      regenerate: true,
+    });
+
+    expect(client.chat.completions.create).toHaveBeenCalledTimes(1);
+    expect(result).toEqual({
+      messages: ['fresh a', 'fresh b', 'fresh c'],
+      cached: false,
+      fallback: false,
+    });
+  });
+
+  it('still writes the regenerated result to the cache when regenerate is true', async () => {
+    const key = JSON.stringify(['birthday', 'mother']);
+    const { cache, setCalls } = makeFakeCache({ [key]: ['cached one', 'cached two', 'cached three'] });
+    const client = makeClientReturning(JSON.stringify({ messages: ['fresh a', 'fresh b', 'fresh c'] }));
+    const service = createOpenAiService(client, { model: 'gpt-5-mini', cache });
+
+    await service.generateMessages({ occasion: 'birthday', relationship: 'mother', regenerate: true });
+    await Promise.resolve();
+
+    expect(setCalls).toEqual([
+      { key, messages: ['fresh a', 'fresh b', 'fresh c'] },
+    ]);
+  });
+
+  it('still returns a cache hit when regenerate is false and a cache entry is present', async () => {
+    const key = JSON.stringify(['birthday', 'mother']);
+    const { cache } = makeFakeCache({ [key]: ['cached one', 'cached two', 'cached three'] });
+    const client = makeClientReturning(JSON.stringify({ messages: ['fresh a', 'fresh b', 'fresh c'] }));
+    const service = createOpenAiService(client, { model: 'gpt-5-mini', cache });
+
+    const result = await service.generateMessages({
+      occasion: 'birthday',
+      relationship: 'mother',
+      regenerate: false,
+    });
+
+    expect(client.chat.completions.create).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      messages: ['cached one', 'cached two', 'cached three'],
+      cached: true,
+      fallback: false,
+    });
   });
 });

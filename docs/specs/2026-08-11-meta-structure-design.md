@@ -15,8 +15,11 @@ O produto tem duas camadas de acesso:
 
 - **Convidado (guest)**: consegue gerar mensagens sem login — esse é o desafio central (core challenge)
   da aplicação.
-- **Autenticado (Google login via Firebase Auth)**: ganha recursos extras — favoritos, preferências e
-  histórico de mensagens geradas, persistidos em coleções do Firestore.
+- **Autenticado (Google login via Firebase Auth)**: ganha um recurso extra — histórico das mensagens
+  geradas, persistido na coleção `history` do Firestore. (Decisão revista em 2026-08-12: a versão
+  original desta spec também previa favoritos e preferências como recursos do usuário autenticado; o
+  escopo foi reduzido a histórico durante as specs técnicas de backend/web/mobile e esses dois recursos
+  nunca chegaram a ser implementados — continuam fora de escopo até que uma spec própria os justifique.)
 
 A aplicação é dividida em um monorepo com três frentes de desenvolvimento (backend Node, web Next.js,
 mobile Flutter) mais uma camada de integração direta com Firebase (Auth, Analytics, Crashlytics) nos
@@ -59,7 +62,9 @@ compartilhado entre eles, e sem nenhuma ferramenta de workspace/monorepo (npm wo
 etc.) ligando `backend/` e `web/` — cada um tem seu próprio `package.json`, `node_modules/` e lockfile
 dentro da própria pasta, sem nada compartilhado na raiz do repositório. (Decisão revista em 2026-08-12:
 a versão original desta spec previa npm workspaces para `backend/`+`web/`; o dono do produto pediu para
-fora de qualquer ferramenta JS, já que Flutter tem seu próprio ecossistema de dependências (pub).
+manter os três módulos fora de qualquer ferramenta de workspace, já que `mobile/` já tem seu próprio
+ecossistema de dependências independente — pub, do Flutter. Um workspace npm uniria só backend+web,
+quebrando a simetria de três módulos igualmente independentes.)
 
 ## Papel do orquestrador
 
@@ -157,5 +162,6 @@ concluídos:
   `docs/contracts/firestore-schema.md` (modelo de dados Firestore usado diretamente pelos clientes
   autenticados, mesmo regime de propriedade do orquestrador que os outros dois).
 
-Log detalhado de cada rodada de implementação (o que foi feito, testado, e as pendências correntes)
-(estrutura, agentes, guardrails de processo), que não muda a cada rodada de implementação.
+Este documento registra a estrutura estável do projeto (pastas, papéis, guardrails de processo) e não
+muda a cada rodada de implementação; o detalhe de cada rodada — o que foi feito, testado e as pendências
+correntes — fica nas specs técnicas de cada módulo e nos handoffs entre agentes, não aqui.

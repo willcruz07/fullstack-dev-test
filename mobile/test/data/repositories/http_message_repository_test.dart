@@ -16,7 +16,11 @@ void main() {
     final mockClient = MockClient((request) async {
       expect(request.method, 'POST');
       expect(request.url.path, '/messages');
-      expect(jsonDecode(request.body), {'occasion': 'birthday', 'relationship': 'mother'});
+      expect(jsonDecode(request.body), {
+        'occasion': 'birthday',
+        'relationship': 'mother',
+        'regenerate': false,
+      });
 
       return http.Response(
         jsonEncode({

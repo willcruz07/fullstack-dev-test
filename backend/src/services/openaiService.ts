@@ -34,6 +34,7 @@ function delay(ms: number): Promise<void> {
 export interface GenerateMessagesInput {
   occasion: string;
   relationship: string;
+  regenerate?: boolean;
 }
 
 export interface GenerateMessagesResult {
@@ -58,7 +59,8 @@ export interface OpenAiChatClient {
         model: string;
         messages: ChatMessage[];
         response_format: { type: "json_object" };
-        max_tokens: number;
+        max_completion_tokens: number;
+        reasoning_effort: "minimal";
       }) => Promise<ChatCompletionResult>;
     };
   };
@@ -166,7 +168,8 @@ export function createOpenAiService(
           model,
           messages: buildPrompt({ occasion, relationship }),
           response_format: { type: "json_object" },
-          max_tokens: maxOutputTokens,
+          max_completion_tokens: maxOutputTokens,
+          reasoning_effort: "minimal",
         });
         break;
       } catch (err) {
@@ -210,6 +213,53 @@ export function createOpenAiService(
     return parsed.messages;
   }
 
+  async function runGeneration(
+    input: GenerateMessagesInput,
+    key: string,
+  ): Promise<GenerateMessagesResult> {
+    let cachedMessages: string[] | null = null;
+    if (!input.regenerate) {
+      try {
+        cachedMessages = await cache.get(key);
+      } catch (err) {
+        console.error(
+          "messageCache read failed, falling back to a live generation",
+          { message: (err as Error).message },
+        );
+        cachedMessages = null;
+      }
+    }
+
+    if (cachedMessages) {
+      return { messages: cachedMessages, cached: true, fallback: false };
+    }
+
+    try {
+      const messages = await callOpenAi(input);
+      cache
+        .set(key, {
+          occasion: input.occasion,
+          relationship: input.relationship,
+          messages,
+        })
+        .catch((err) => {
+          console.error("messageCache write failed", {
+            message: (err as Error).message,
+          });
+        });
+      return { messages, cached: false, fallback: false };
+    } catch (err) {
+      console.error(
+        "OpenAI generation failed after retries, returning fallback messages",
+        {
+          message: (err as Error).message,
+          code: (err as { code?: string }).code,
+        },
+      );
+      return { messages: FALLBACK_MESSAGES, cached: false, fallback: true };
+    }
+  }
+
   function generateMessages(
     input: GenerateMessagesInput,
   ): Promise<GenerateMessagesResult> {
@@ -220,49 +270,9 @@ export function createOpenAiService(
       return existing;
     }
 
-    const request = cache
-      .get(key)
-      .catch((err) => {
-        console.error(
-          "messageCache read failed, falling back to a live generation",
-          { message: (err as Error).message },
-        );
-        return null;
-      })
-      .then((cachedMessages) => {
-        if (cachedMessages) {
-          return { messages: cachedMessages, cached: true, fallback: false };
-        }
-
-        return callOpenAi(input)
-          .then((messages) => {
-            cache
-              .set(key, {
-                occasion: input.occasion,
-                relationship: input.relationship,
-                messages,
-              })
-              .catch((err) => {
-                console.error("messageCache write failed", {
-                  message: (err as Error).message,
-                });
-              });
-            return { messages, cached: false, fallback: false };
-          })
-          .catch((err) => {
-            console.error(
-              "OpenAI generation failed after retries, returning fallback messages",
-              {
-                message: (err as Error).message,
-                code: (err as { code?: string }).code,
-              },
-            );
-            return { messages: FALLBACK_MESSAGES, cached: false, fallback: true };
-          });
-      })
-      .finally(() => {
-        inFlightRequests.delete(key);
-      });
+    const request = runGeneration(input, key).finally(() => {
+      inFlightRequests.delete(key);
+    });
 
     inFlightRequests.set(key, request);
     return request;

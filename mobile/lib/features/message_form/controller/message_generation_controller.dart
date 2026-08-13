@@ -27,6 +27,7 @@ class MessageGenerationController extends ChangeNotifier {
   Future<void> generate({
     required String occasion,
     required String relationship,
+    bool regenerate = false,
   }) async {
     _status = MessageGenerationStatus.loading;
     _errorMessage = null;
@@ -34,7 +35,11 @@ class MessageGenerationController extends ChangeNotifier {
 
     try {
       final result = await _repository.generateMessages(
-        MessageGenerationRequest(occasion: occasion, relationship: relationship),
+        MessageGenerationRequest(
+          occasion: occasion,
+          relationship: relationship,
+          regenerate: regenerate,
+        ),
       );
       _messages = result.messages;
       _status = MessageGenerationStatus.success;

@@ -5,7 +5,11 @@ describe('validateMessagesRequest', () => {
     const result = validateMessagesRequest({ occasion: '  birthday  ', relationship: ' mother ' });
 
     expect(result.valid).toBe(true);
-    expect(result.valid && result.data).toEqual({ occasion: 'birthday', relationship: 'mother' });
+    expect(result.valid && result.data).toEqual({
+      occasion: 'birthday',
+      relationship: 'mother',
+      regenerate: false,
+    });
   });
 
   it('ignores unknown extra fields when valid', () => {
@@ -16,7 +20,58 @@ describe('validateMessagesRequest', () => {
     });
 
     expect(result.valid).toBe(true);
-    expect(result.valid && result.data).toEqual({ occasion: 'birthday', relationship: 'mother' });
+    expect(result.valid && result.data).toEqual({
+      occasion: 'birthday',
+      relationship: 'mother',
+      regenerate: false,
+    });
+  });
+
+  it('sets regenerate:true when the body explicitly requests it', () => {
+    const result = validateMessagesRequest({
+      occasion: 'birthday',
+      relationship: 'mother',
+      regenerate: true,
+    });
+
+    expect(result.valid).toBe(true);
+    expect(result.valid && result.data.regenerate).toBe(true);
+  });
+
+  it('defaults regenerate to false when absent from the body', () => {
+    const result = validateMessagesRequest({ occasion: 'birthday', relationship: 'mother' });
+
+    expect(result.valid).toBe(true);
+    expect(result.valid && result.data.regenerate).toBe(false);
+  });
+
+  it('defaults regenerate to false when explicitly null or undefined', () => {
+    const nullResult = validateMessagesRequest({
+      occasion: 'birthday',
+      relationship: 'mother',
+      regenerate: null,
+    });
+    const undefinedResult = validateMessagesRequest({
+      occasion: 'birthday',
+      relationship: 'mother',
+      regenerate: undefined,
+    });
+
+    expect(nullResult.valid && nullResult.data.regenerate).toBe(false);
+    expect(undefinedResult.valid && undefinedResult.data.regenerate).toBe(false);
+  });
+
+  it('rejects a non-boolean regenerate value', () => {
+    const result = validateMessagesRequest({
+      occasion: 'birthday',
+      relationship: 'mother',
+      regenerate: 'true',
+    });
+
+    expect(result.valid).toBe(false);
+    expect(!result.valid && result.errors).toEqual(
+      expect.arrayContaining([expect.stringContaining('regenerate')]),
+    );
   });
 
   it('rejects a missing body', () => {

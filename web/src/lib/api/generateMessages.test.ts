@@ -37,6 +37,38 @@ describe("generateMessages", () => {
     );
   });
 
+  it("envia regenerate:true no body quando o input inclui regenerate", async () => {
+    process.env.NEXT_PUBLIC_API_BASE_URL = "https://api.example.com";
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          messages: ["mensagem 1", "mensagem 2", "mensagem 3"],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await generateMessages({
+      occasion: "birthday",
+      relationship: "mother",
+      regenerate: true,
+    });
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "https://api.example.com/messages",
+      expect.objectContaining({
+        method: "POST",
+        headers: expect.objectContaining({ "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          occasion: "birthday",
+          relationship: "mother",
+          regenerate: true,
+        }),
+      })
+    );
+  });
+
   it("lança GenerateMessagesError quando o backend responde com erro HTTP", async () => {
     process.env.NEXT_PUBLIC_API_BASE_URL = "https://api.example.com";
     vi.stubGlobal(

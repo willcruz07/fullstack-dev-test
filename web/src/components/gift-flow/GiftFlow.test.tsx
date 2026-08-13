@@ -145,9 +145,14 @@ describe("GiftFlow", () => {
       await waitFor(() => screen.getByText("Opção D"));
 
       expect(mockedGenerateMessages).toHaveBeenCalledTimes(2);
+      expect(mockedGenerateMessages).toHaveBeenNthCalledWith(1, {
+        occasion: "aniversário de 15 anos",
+        relationship: "minha afilhada",
+      });
       expect(mockedGenerateMessages).toHaveBeenNthCalledWith(2, {
         occasion: "aniversário de 15 anos",
         relationship: "minha afilhada",
+        regenerate: true,
       });
     });
 

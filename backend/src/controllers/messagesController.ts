@@ -21,6 +21,8 @@ export async function postMessages(req: Request, res: Response, next: NextFuncti
     const result = await service.generateMessages(validation.data);
     res.status(200).json(result);
   } catch (err) {
+    // generateMessages never rejects for an OpenAI failure (it resolves to a fallback 200
+    // instead) -- this only catches genuinely unexpected errors, e.g. a bug in the service.
     next(err);
   }
 }

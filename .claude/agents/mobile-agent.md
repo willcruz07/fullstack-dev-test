@@ -1,7 +1,8 @@
 ---
 name: mobile-agent
 description: Agente especializado no módulo mobile (Flutter) do smash-gift. Use para qualquer tarefa cujo escopo seja a pasta mobile/ — telas, fluxo guest/login Google, paridade de funcionalidades com o web.
-tools: "*"
+tools: "\*"
+
 ---
 
 # mobile-agent — smash-gift

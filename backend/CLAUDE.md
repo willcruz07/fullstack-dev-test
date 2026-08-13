@@ -24,8 +24,10 @@ atualização da spec técnica antes da implementação — não invente decisõ
   sem workspace ou dependência de nada na raiz do repositório ou em `web/`.
 - Responsabilidades sensíveis ficam no backend, nunca nos clientes.
 - A integração com a LLM utiliza OpenAI `gpt-5-mini`, com deduplicação de chamadas concorrentes idênticas
-  (ver seção "Integração com OpenAI" abaixo) e retry com backoff fixo para falhas transitórias — sem
-  cache por tempo.
+  (ver seção "Integração com OpenAI" abaixo), retry com backoff fixo para falhas transitórias, fallback
+  seguro quando a OpenAI falha mesmo após os retries, limite de output tokens configurável e cache
+  persistente no Firestore por match exato entre usuários (TTL configurável, default 6h) — ver
+  `docs/specs/2026-08-12-backend-generation-improvements-design.md`.
 - Firebase Admin SDK é usado para validar tokens Firebase Auth enviados pelos clientes. O middleware
   `verifyFirebaseToken` já existe e é testado isoladamente, mas ainda não está aplicado a nenhuma rota —
   não há endpoint protegido/autenticado nesta rodada (fica pronto para favoritos/histórico futuros).
@@ -78,9 +80,29 @@ retry, rate limiting e tratamento de erro já está definida e implementada — 
 `src/services/openaiService.ts`, validação de 1 a 300 caracteres por campo em
 `src/validators/messagesValidator.ts`, timeout via `OPENAI_TIMEOUT_MS`, retry com backoff fixo de até 2
 tentativas adicionais, rate limiting em memória por IP). Mudanças nessas estratégias devem ser refletidas
-na spec técnica, não decididas ad hoc no código. Não há fallback para mensagens genéricas pré-definidas
-nesta rodada — erro upstream da OpenAI (após esgotar as tentativas de retry) é propagado ao cliente HTTP
-como `502 OPENAI_UPSTREAM_ERROR`.
+na spec técnica, não decididas ad hoc no código.
+
+**Fallback, limite de tokens e cache (ver `docs/specs/2026-08-12-backend-generation-improvements-design.md`
+para o detalhe completo):** quando a OpenAI falha (erro upstream após esgotar os retries, ou resposta que
+não pôde ser interpretada como 3 mensagens válidas), o backend **não propaga mais `502`** — retorna `200`
+com um conjunto fixo de 3 mensagens genéricas pré-definidas (`FALLBACK_MESSAGES` em
+`src/services/openaiService.ts`) e `fallback: true` no corpo da resposta; a falha real continua sendo
+logada via `console.error`. A chamada à OpenAI usa `max_completion_tokens` configurável via
+`OPENAI_MAX_OUTPUT_TOKENS` (default 600) e `reasoning_effort: "minimal"` — **não** `max_tokens` (o
+`gpt-5-mini` rejeita com `400 Unsupported parameter`) e **não** sem `reasoning_effort` (o `gpt-5-mini` é
+um modelo de raciocínio que consome parte do orçamento de tokens com raciocínio interno antes do
+conteúdo visível; sem `reasoning_effort: "minimal"`, um teto baixo como 400 é inteiramente consumido pelo
+raciocínio e o `content` volta vazio). Ambos achados em teste manual real em 2026-08-12, não pegos pelos
+testes unitários porque o client da OpenAI é mockado neles — ver
+`docs/specs/2026-08-12-backend-generation-improvements-design.md` para a tabela de evidência. Antes de
+chamar a
+OpenAI, o service consulta um cache persistente no Firestore (`messageCache/{hash}`,
+`src/services/messageCache.ts`) por match exato entre `occasion`+`relationship` normalizados — se houver
+hit, reaproveita o resultado sem chamar a OpenAI (`cached: true` na resposta), aplicado a qualquer
+usuário (guest ou autenticado), com TTL configurável via `MESSAGE_CACHE_TTL_MS` (default 6h) — entradas
+mais velhas são tratadas como miss. O cache degrada para no-op automaticamente se o Firebase Admin
+não estiver configurado (ambiente sem projeto Firebase real) — nunca é um requisito rígido para
+`POST /messages` funcionar.
 
 **Já decidido:** chamadas concorrentes idênticas (mesmo `occasion`+`relationship` normalizado) devem ser
 deduplicadas — se uma segunda requisição chegar enquanto a primeira ainda está em andamento, ela

@@ -9,8 +9,8 @@
 O usuário (dono do produto) autorizou explicitamente, por escrito, pular o ciclo interativo de
 brainstorming por módulo para este documento, dado que o escopo de produto já está definido pela spec de
 meta-estrutura (`docs/specs/2026-08-11-meta-structure-design.md`) e pelo contrato ilustrativo já presente
-em `docs/contracts/api-contracts.md`. Essa autorização está registrada pelo orquestrador em
-(seção "Estado geral", primeira entrada de 2026-08-12). Este documento cumpre o papel
+em `docs/contracts/api-contracts.md`. Essa autorização está registrada no histórico de conversa entre o
+dono do produto e o orquestrador (Claude Code), não em um documento separado. Este documento cumpre o papel
 que normalmente seria produzido em uma sessão de `superpowers:brainstorming`: registra as decisões
 técnicas do backend antes da implementação, para que o guardrail de "spec aprovada antes de implementar"
 continue sendo respeitado em espírito, mesmo com o gate de aprovação humana interativa dispensado. O gate
@@ -198,9 +198,12 @@ tamanho de prompt/custo por requisição — pode ser revisto com dados reais de
   opcional (default `DEFAULT_RETRY_DELAYS_MS`), existente só como seam de teste — não exposto via env.
   Erro final após esgotar as tentativas é `AppError` `OPENAI_UPSTREAM_ERROR`/502.
 - Erros de autenticação da OpenAI (chave inválida) e de limite de uso (rate limit da própria OpenAI) caem
-  no mesmo tratamento genérico de erro upstream (502), já que o cliente da API não deve receber detalhes
-  internos da integração. Fallback para mensagens genéricas pré-definidas não existe nesta rodada — fica
-  como sugestão para spec futura.
+  no mesmo tratamento genérico de erro upstream (`OPENAI_UPSTREAM_ERROR`), já que o cliente da API não deve
+  receber detalhes internos da integração. **Atualizado em 2026-08-12** (ver
+  `docs/specs/2026-08-12-backend-generation-improvements-design.md`): esse erro upstream não é mais
+  propagado como `502` ao cliente HTTP — o backend agora responde `200` com um fallback fixo de mensagens
+  genéricas e `fallback: true`, substituindo o que esta seção descrevia originalmente como "sugestão para
+  spec futura".
 
 ### Deduplicação de chamadas concorrentes idênticas
 
@@ -292,6 +295,13 @@ Códigos de erro em uso:
 | `UNAUTHENTICATED`         | 401         | (reservado para rotas futuras) Firebase ID token ausente/inválido                               |
 | `NOT_FOUND`               | 404         | rota inexistente                                                                                |
 | `INTERNAL_ERROR`          | 500         | qualquer erro não esperado                                                                      |
+
+**Atualizado em 2026-08-12:** `OPENAI_UPSTREAM_ERROR` e `OPENAI_INVALID_RESPONSE` continuam existindo como
+`AppError` interno lançado por `callOpenAi` (com `status: 502`), mas deixaram de chegar ao cliente HTTP
+como `502` no caminho normal — `generateMessages` os captura e responde `200` com fallback (ver
+`docs/specs/2026-08-12-backend-generation-improvements-design.md`). Os dois códigos permanecem na tabela
+acima porque ainda são o formato de erro genérico do backend, reservado para o caso, não esperado, de uma
+falha ocorrer fora do caminho coberto pelo fallback.
 
 ### Log de erros de servidor
 

@@ -91,7 +91,7 @@ export function GiftFlow() {
     }));
 
     try {
-      const response = await generateMessages(values);
+      const response = await generateMessages({ ...values, regenerate: true });
 
       if (response.messages.length === 0) {
         setState((current) => ({
